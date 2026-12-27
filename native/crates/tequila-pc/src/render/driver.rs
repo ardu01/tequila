@@ -265,6 +265,10 @@ fn last_core(allowed: usize, drawing: usize) -> Option<usize> {
 /// Keeps those threads on the last core (`LARP_DRIVER_THREADS=0`: wherever Windows puts them). They never take a processor the game asks for, but one that
 /// runs on the other half of a core takes a part of what the thread there gets done. `known`: those it was done for already.
 ///
+/// Where the PC has slower cores beside the same cache (Intel's with performance and efficient cores) they go to all of those instead: twelve threads
+/// that keep two processors busy for as long as one plays (182 % on a Core Ultra 7 270K Plus, at the lowest priority) then spread over sixteen, and get
+/// through sooner, and no core the game runs on gets any of it.
+///
 /// From `driver_threads.rs` of LarpSandwich Native by MochaMishu (GPL-3.0-or-later), which measured five of twenty processors busy with it for as long as
 /// somebody played, and frames of 24.3 ms instead of 25.3 with this.
 pub(super) fn aside(known: &mut BTreeSet<u32>) {
@@ -276,13 +280,13 @@ pub(super) fn aside(known: &mut BTreeSet<u32>) {
         let (mut process, mut system) = (0, 0);
         // SAFETY: a plain question about this process.
         unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut process, &mut system) }.ok()?;
-        last_core(process, crate::engine::placement::drawing())
+        crate::engine::placement::slower().map(|slow| slow & process).filter(|&slow| slow.count_ones() >= 2).or_else(|| last_core(process, crate::engine::placement::drawing()))
     });
     let Some(core) = core else { return };
     let new: Vec<u32> = larp_loader::Thread::others().iter().filter(|t| t.name().starts_with("D3D Background") && !known.contains(&t.id())).map(|t| t.id()).collect();
     let kept = new.iter().filter(|&&id| keep_on(id, core)).count();
     if kept > 0 {
-        tracing::info!("PC renderer: {kept} threads the driver compiles with beside the game stay on the last core (processors {core:#x})");
+        tracing::info!("PC renderer: {kept} threads the driver compiles with beside the game stay on processors {core:#x}, of no core the game draws on");
     }
     known.extend(new);
 }

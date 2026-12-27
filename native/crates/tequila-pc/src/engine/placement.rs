@@ -351,6 +351,17 @@ pub(crate) fn drawing() -> usize {
     at.recording.or(at.bound).unwrap_or(0)
 }
 
+/// Where the PC has a slower kind beside the same cache (Intel's with performance and efficient cores): those, for work that runs beside the game at the
+/// lowest priority, such as the driver's compiling. `None`: elsewhere (an AMD's other half is the renderer's or nobody's).
+fn slower_ones(at: Placement) -> Option<usize> {
+    at.behind.filter(|_| at.slower)
+}
+
+/// [`slower_ones`] in this run.
+pub(crate) fn slower() -> Option<usize> {
+    slower_ones(placement())
+}
+
 /// The thread is never slowed down to save power, whatever Windows takes its window for.
 fn full_speed(thread: HANDLE) {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -586,6 +597,11 @@ mod tests {
         let amd = placed(&[cores(0, 0, 12, 2)], &[(32, 0xFFF), (32, 0xFF_F000)]);
         assert_eq!(faster_first(amd, None), None);
         assert_eq!(faster_first(Placement::default(), None), None);
+        // The driver's compiling goes to the sixteen slower ones, not to two.
+        assert_eq!(slower_ones(at), Some(0xFF_FFFF & !p));
+        assert_eq!(slower_ones(i12900k), Some(0xFF_0000));
+        assert_eq!(slower_ones(amd), None);
+        assert_eq!(slower_ones(Placement::default()), None);
         // The workers take them in turn.
         assert_eq!((0..10).map(|n| nth(p, n).unwrap()).collect::<Vec<_>>(), [0, 1, 10, 11, 12, 13, 22, 23, 0, 1]);
         assert_eq!(nth(0, 3), None);
