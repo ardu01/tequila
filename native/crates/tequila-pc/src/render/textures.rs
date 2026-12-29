@@ -2234,7 +2234,69 @@ impl Textures {
         live.index.as_ref().map_or_else(|| live.by_object.values().map(|t| t.bytes()).sum(), |index| index.bytes)
     }
 
+    /// `LARP_PC_RENDER_TARGETS_LIST=<file>`: every live texture, largest first, with how many frames ago something asked for it,
+    /// and the same summed by shape. Written again with each line. (Sampling through persistent descriptors is not seen here, so a large
+    /// idle figure is a lead, not proof.)
+    fn list_to_file(&self) {
+        use std::fmt::Write as _;
+        static FILE: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+        let Some(path) = FILE.get_or_init(|| std::env::var_os("LARP_PC_RENDER_TARGETS_LIST").filter(|v| !v.is_empty()).map(Into::into)) else {
+            return;
+        };
+        let now = self.frame.load(Relaxed);
+        let mut all: Vec<Arc<Tex>> = self.live.read().unwrap_or_else(|e| e.into_inner()).by_object.values().cloned().collect();
+        all.sort_by_key(|t| std::cmp::Reverse(t.bytes()));
+        let idle = |t: &Tex| now.saturating_sub(t.used.load(Relaxed));
+        let kind = |t: &Tex| {
+            let f = t.title.flags;
+            format!("{}{}{}", if f & TARGET != 0 { "T" } else { "" }, if f & DEPTH != 0 { "D" } else { "" }, if f & UNORDERED != 0 { "U" } else { "" })
+        };
+        let total: u64 = all.iter().map(|t| t.bytes()).sum();
+        let idle_bytes: u64 = all.iter().filter(|t| idle(t) >= REST_IDLE).map(|t| t.bytes()).sum();
+        let mut text = String::new();
+        let _ = writeln!(text, "frame {now}: {} textures, {} MiB; {} MiB not asked for in {REST_IDLE} frames or more", all.len(), total >> 20, idle_bytes >> 20);
+        let mut shapes: std::collections::BTreeMap<(u64, u32, u32, u32, u32, String), [u64; 4]> = Default::default();
+        for t in &all {
+            let s = shapes.entry((t.title.width, t.title.height, t.title.depth.max(1), t.title.mips.max(1), t.title.format, kind(t))).or_default();
+            s[0] += 1;
+            s[1] += t.bytes();
+            if idle(t) >= REST_IDLE {
+                s[2] += 1;
+                s[3] += t.bytes();
+            }
+        }
+        let mut shapes: Vec<_> = shapes.into_iter().collect();
+        shapes.sort_by_key(|(_, s)| std::cmp::Reverse(s[1]));
+        let _ = writeln!(text, "\nby shape: MiB\tcount\tidle_MiB\tidle_count\twidth\theight\tdepth\tmips\tformat\tkind");
+        for ((w, h, d, m, f, k), s) in &shapes {
+            let _ = writeln!(text, "{:.1}\t{}\t{:.1}\t{}\t{w}\t{h}\t{d}\t{m}\t{f}\t{k}", s[1] as f64 / 1048576.0, s[0], s[3] as f64 / 1048576.0, s[2]);
+        }
+        let _ = writeln!(text, "\neach: id\tKiB\twidth\theight\tdepth\tmips\tformat\tcard_format\tsamples\tkind\tidle_frames\tpresented\trests\tin_place");
+        for t in &all {
+            let _ = writeln!(
+                text,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                t.id,
+                t.bytes() >> 10,
+                t.title.width,
+                t.title.height,
+                t.title.depth,
+                t.title.mips,
+                t.title.format,
+                t.format,
+                t.title.samples,
+                kind(t),
+                idle(t),
+                u8::from(t.presented.load(Relaxed)),
+                u8::from(t.rests),
+                u8::from(t.in_place.is_some())
+            );
+        }
+        let _ = std::fs::write(path, text);
+    }
+
     pub(crate) fn line(&self) -> String {
+        self.list_to_file();
         let c = &self.counts;
         let now = [self.frame.load(Relaxed), c.rows.load(Relaxed), c.row_bytes.load(Relaxed), c.rows_left.load(Relaxed), c.left_bytes.load(Relaxed)];
         let before = std::mem::replace(&mut *c.said.lock().unwrap_or_else(|e| e.into_inner()), now);
