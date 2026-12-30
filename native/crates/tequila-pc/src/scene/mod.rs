@@ -93,6 +93,13 @@ enum Step {
     Fly { kmh: f32, file: String },
 }
 
+impl Step {
+    /// It takes pictures from a camera of the scene's own, which is made ready before the title runs.
+    fn own_camera(&self) -> bool {
+        matches!(self, Step::Camera(Some(_)) | Step::Survey { .. } | Step::Fly { .. })
+    }
+}
+
 /// The keys a scene can press, by name.
 const KEYS: [(&str, u8); 15] = [
     ("up", 0x26),
@@ -751,7 +758,7 @@ pub fn install(base: usize, info: &larp_pe::ImageInfo, fallback: &Path) {
             return;
         }
     };
-    let camera = || if steps.iter().any(|s| matches!(s, Step::Camera(Some(_)))) { camera::install(base, info.size_of_image as usize) } else { Ok(()) };
+    let camera = || if steps.iter().any(Step::own_camera) { camera::install(base, info.size_of_image as usize) } else { Ok(()) };
     if let Err(why) = natives::install(crate::title::BUILD, base, info).and_then(|()| camera()) {
         tracing::error!("scene: refused, not run: {why}");
         return;
@@ -1169,6 +1176,12 @@ mod tests {
         for text in ["survey 300 60 -90", "survey 0 60 0 a", "survey 300 500 0 a", "survey 300 60 east a", "survey 300 60 0 ../a", "fly 200", "fly 0 a.route", "fly fast a.route"] {
             assert!(parse(text).is_err(), "{text}");
         }
+        // Both move a camera of the scene's own, so it is made ready for them as for `camera`.
+        assert!(parse("survey 300 60 -90 city
+fly 200 city.route
+camera 1 2 3 4 5").unwrap().iter().all(Step::own_camera));
+        assert!(!parse("camera off
+wait 1").unwrap().iter().any(Step::own_camera));
         // A route that is not there loses the run before the camera goes anywhere.
         let (end, _, shots) = run("fly 200 no-such.route\nshot a", 1, false);
         assert!(matches!(&end, End::Lost(why) if why.starts_with("fly ") && why.contains("no-such.route")), "{end:?}");
