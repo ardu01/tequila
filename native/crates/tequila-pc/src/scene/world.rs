@@ -83,7 +83,20 @@ pub(super) trait World {
         Ok(())
     }
     fn title_cameras(&self) {}
+    /// The title loads the world around `at`, and ahead of it by `velocity` (metres a second), not around the player.
+    fn focus(&self, _at: [f32; 3], _velocity: [f32; 3]) {}
+    /// Hands the loading back to the player.
+    fn clear_focus(&self) {}
+    /// The road node nearest `near`, within [`ROAD_REACH`] (where the title's traffic drives).
+    fn road_node(&self, _near: [f32; 3]) -> Option<[f32; 3]> {
+        None
+    }
+    /// Keeps a ped where it stands (or lets it go): with the world loaded elsewhere it would fall.
+    fn stand_still(&self, _ped: Ped, _on: bool) {}
 }
+
+/// How far from a place a road node may be.
+const ROAD_REACH: f32 = 100.0;
 
 /// How far the picture's camera is from the player, in metres.
 pub(super) fn camera_away(world: &dyn World) -> Option<f32> {
@@ -205,6 +218,39 @@ impl World for Natives<'_> {
     }
     fn saving(&self) -> bool {
         self.call(Native::IsSaveInProgress, &mut cells(&[]), 0, 1).0[0] & 0xFF != 0
+    }
+    fn focus(&self, at: [f32; 3], velocity: [f32; 3]) {
+        let (p, v) = (vector(at), vector(velocity));
+        self.call(Native::SetFocusPosAndVel, &mut cells(&[p[0], p[1], v[0], v[1]]), 4, 0);
+    }
+    fn clear_focus(&self) {
+        self.call(Native::ClearFocus, &mut cells(&[]), 0, 0);
+    }
+    fn road_node(&self, near: [f32; 3]) -> Option<[f32; 3]> {
+        // As the trainer asks it (`trainer::more::road_node`): the place, the reach, which nodes, and two weights.
+        #[repr(C, align(16))]
+        struct Query([u8; 0x50]);
+        #[repr(C, align(16))]
+        struct Place([f32; 4]);
+        let at = vector(near);
+        let mut q = Query([0; 0x50]);
+        q.0[..8].copy_from_slice(&at[0].to_le_bytes());
+        q.0[8..16].copy_from_slice(&at[1].to_le_bytes());
+        q.0[0x10..0x14].copy_from_slice(&ROAD_REACH.to_le_bytes());
+        q.0[0x38..0x3c].copy_from_slice(&(!0x2000u32).to_le_bytes());
+        q.0[0x40..0x44].copy_from_slice(&3.0f32.to_le_bytes());
+        q.0[0x44..0x48].copy_from_slice(&2.0f32.to_le_bytes());
+        let id = self.call(Native::FindClosestVehicleNode, &mut cells(&[q.0.as_mut_ptr() as u64]), 1, 1).0[0] as u32;
+        if id == u32::MAX {
+            return None;
+        }
+        let mut place = Place([0.0; 4]);
+        self.call(Native::GetVehicleNodePosition, &mut cells(&[u64::from(id), place.0.as_mut_ptr() as u64]), 2, 0);
+        let n = [place.0[0], place.0[1], place.0[2]];
+        (n.iter().all(|v| v.is_finite()) && n != [0.0; 3]).then_some(n)
+    }
+    fn stand_still(&self, ped: Ped, on: bool) {
+        self.call(Native::FreezeEntityPosition, &mut cells(&[ped[0], ped[1], u64::from(on)]), 3, 0);
     }
     fn show_from(&self, pose: &Pose) -> Result<(), String> {
         camera::show(self, pose)

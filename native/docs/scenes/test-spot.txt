@@ -19,6 +19,11 @@
 #   key NAME [TIMES]            presses a key as the player would (up, down, left, right, enter, escape, tab, pageup, pagedown, delete, f9,
 #                               f10): for the panels over the picture, which alone hear of it while a scene runs
 #   set KEY VALUE               one of the settings of settings.ini gets another value while the title runs; the file stays as it is
+#   survey SECONDS KMH HEADING NAME
+#                               a camera keeps to the road ahead of the player's nearest road (turning right where there is none) for
+#                               so long, and writes where it went to NAME.route in the shots folder, a point `x y z` every 20 m
+#   fly KMH FILE                a camera goes along a route's file (in the shots folder, or a full path) at that speed, 1.5 m above the
+#                               road, and the world is loaded around it as for noclip: streaming at speed, the same way in every run
 #   empty [on|off]              no pedestrians or traffic: those within 300 m go, and no new ones come. Only at a scene's beginning: later, beside
 #                               another script of the title's, it has crashed the title once
 # Whoever sits there can take over at any time: pads, keys and the mouse always reach the title. From the first touch to

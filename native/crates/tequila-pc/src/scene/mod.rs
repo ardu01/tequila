@@ -36,6 +36,7 @@
 
 pub mod bench;
 mod camera;
+mod fly;
 mod go;
 mod hold;
 mod natives;
@@ -86,6 +87,10 @@ enum Step {
     Key(u8, u32),
     /// One of the player's settings gets another value; their file does not hear of it.
     Set(String, String),
+    /// A camera keeps to the road ahead for so long at so many km/h from a heading, and writes where it went ([`fly`]).
+    Survey { name: String, ms: u128, kmh: f32, heading: f32 },
+    /// A camera goes along a route's file at so many km/h, the world loaded around it ([`fly`]).
+    Fly { kmh: f32, file: String },
 }
 
 /// The keys a scene can press, by name.
@@ -271,6 +276,26 @@ fn step(words: &[&str]) -> Result<Step, String> {
             };
             Ok(Step::Key(vk, times))
         }
+        "survey" => match rest {
+            [seconds, kmh, heading, name] if word_name(name) => {
+                let (seconds, kmh) = (number(seconds, "seconds")?, number(kmh, "km/h")?);
+                if !(1.0..=3600.0).contains(&seconds) || !(1.0..=400.0).contains(&kmh) {
+                    return Err(format!("`survey` goes 1 to 3600 seconds at 1 to 400 km/h, not {seconds} at {kmh}"));
+                }
+                Ok(Step::Survey { name: (*name).into(), ms: (f64::from(seconds) * 1000.0).round() as u128, kmh, heading: number(heading, "heading")? })
+            }
+            _ => Err("`survey` takes SECONDS KMH HEADING NAME".into()),
+        },
+        "fly" => match rest {
+            [kmh, file] => {
+                let kmh = number(kmh, "km/h")?;
+                if !(1.0..=400.0).contains(&kmh) {
+                    return Err(format!("`fly` goes 1 to 400 km/h, not {kmh}"));
+                }
+                Ok(Step::Fly { kmh, file: (*file).into() })
+            }
+            _ => Err("`fly` takes KMH FILE".into()),
+        },
         "set" => match rest {
             // (Some values are of several words: "2 levels down".)
             [key, value @ ..] if !value.is_empty() => Ok(Step::Set((*key).into(), value.join(" "))),
@@ -335,6 +360,8 @@ enum Doing {
     /// Until the PC renderer has every pipeline it asked for, for [`STILL_MS`] together (`since_ms`), or that long.
     Ready { until_ms: u128, since_ms: Option<u128> },
     Shot { name: String, path: PathBuf, since_ms: u128 },
+    Survey(Box<fly::Survey>),
+    Fly(Box<fly::Flight>),
     Done,
 }
 
@@ -410,6 +437,11 @@ impl Scene {
         let end = held.map_or_else(|why| Some(End::Lost(why)), |()| self.step(frame, world));
         if end.is_some() {
             self.hold.release(world);
+            // (Lost on the way: the loading and the player are handed back here.)
+            if matches!(self.doing, Doing::Survey(_) | Doing::Fly(_)) {
+                world.clear_focus();
+                world.stand_still(world.player(), false);
+            }
             let at = world.coords(world.player());
             tracing::info!("scene: the player ends at x={:.3} y={:.3} z={:.3}, {}", at[0], at[1], at[2], stamp(frame));
             self.doing = Doing::Done;
@@ -452,6 +484,14 @@ impl Scene {
         Some((at - self.steps[..at].iter().rev().take_while(|step| settles(step)).count(), name))
     }
 
+    /// A survey or flight is over: the title's camera, its loading and the player are handed back.
+    fn landed(&mut self, world: &dyn World) {
+        self.hold.set_camera(None);
+        world.clear_focus();
+        world.stand_still(world.player(), false);
+        self.doing = Doing::Next;
+    }
+
     fn step(&mut self, frame: u32, world: &dyn World) -> Option<End> {
         loop {
             match &mut self.doing {
@@ -479,6 +519,20 @@ impl Scene {
                             self.doing = Doing::Go(Box::new(Go::new(stop, self.ms)));
                         }
                         Step::Camera(from) => self.hold.set_camera(from),
+                        Step::Survey { name, ms, kmh, heading } => {
+                            world.stand_still(world.player(), true);
+                            self.doing = Doing::Survey(Box::new(fly::Survey::new(world, &self.shots, &name, ms, kmh, heading, now)));
+                        }
+                        Step::Fly { kmh, file } => {
+                            let path = self.shots.join(&file);
+                            match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| fly::Route::parse(&text)) {
+                                Ok(route) => {
+                                    world.stand_still(world.player(), true);
+                                    self.doing = Doing::Fly(Box::new(fly::Flight::new(file, route, kmh, now)));
+                                }
+                                Err(why) => return Some(End::Lost(format!("fly {}: {why}", path.display()))),
+                            }
+                        }
                         Step::Key(vk, times) => (0..times).for_each(|_| crate::system::window::press(vk)),
                         Step::Set(key, value) => {
                             if let Err(why) = crate::settings::try_out(&key, &value) {
@@ -592,6 +646,23 @@ impl Scene {
                     }
                     None => return None,
                 },
+                Doing::Survey(survey) => {
+                    let (pose, over) = survey.tick(world, (self.ms)());
+                    self.hold.set_camera(Some(pose));
+                    match over {
+                        None => return None,
+                        Some(Err(why)) => return Some(End::Lost(why)),
+                        Some(Ok(())) => self.landed(world),
+                    }
+                }
+                Doing::Fly(flight) => {
+                    let (pose, over) = flight.tick(world, (self.ms)());
+                    self.hold.set_camera(Some(pose));
+                    if !over {
+                        return None;
+                    }
+                    self.landed(world);
+                }
                 Doing::Done => return None,
             }
         }
@@ -1086,6 +1157,21 @@ mod tests {
         // A setting that is none loses the run: the picture after it would show something else than it says. (Without a window keys go nowhere.)
         let (end, _, shots) = run("key f9\nset no_such_thing 1\nshot a", 1, false);
         assert!(matches!(&end, End::Lost(why) if why.contains("no_such_thing")), "{end:?}");
+        assert!(shots.is_empty());
+    }
+
+    #[test]
+    fn a_scene_surveys_a_route_and_flies_it() {
+        assert_eq!(
+            parse("survey 300 60 -90 city\nfly 200 city.route").unwrap(),
+            [Step::Survey { name: "city".into(), ms: 300_000, kmh: 60.0, heading: -90.0 }, Step::Fly { kmh: 200.0, file: "city.route".into() }]
+        );
+        for text in ["survey 300 60 -90", "survey 0 60 0 a", "survey 300 500 0 a", "survey 300 60 east a", "survey 300 60 0 ../a", "fly 200", "fly 0 a.route", "fly fast a.route"] {
+            assert!(parse(text).is_err(), "{text}");
+        }
+        // A route that is not there loses the run before the camera goes anywhere.
+        let (end, _, shots) = run("fly 200 no-such.route\nshot a", 1, false);
+        assert!(matches!(&end, End::Lost(why) if why.starts_with("fly ") && why.contains("no-such.route")), "{end:?}");
         assert!(shots.is_empty());
     }
 
