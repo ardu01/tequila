@@ -7,7 +7,7 @@ use super::*;
 
 fn card_for(gpu: &Gpu, smooth: bool, budget: Duration) -> Arc<Card> {
     Card::with(&gpu.device, Options {
-        turn_smooth: smooth, deep: None, new_budget: Some(budget), in_world_override: Some(true),
+        turn_smooth: smooth, new_budget: Some(budget), in_world_override: Some(true),
         queue: true, opt2: true, skip_empty: true, batch: true, stutter_guard: true,
         ..Options::new()
     }).unwrap()
@@ -100,69 +100,6 @@ fn mixed_burst_shares_the_count_across_lists_and_wakes_and_rolls_back() {
 }
 
 #[test]
-fn a_deep_queue_gets_larger_limits_and_keeps_every_handle_in_order() {
-    let Some(gpu) = upload_test_gpu() else { return };
-    const PAIRS: usize = 384;
-    // The long budget isolates the queue's depth from the speed of the host.
-    let card = Card::with(&gpu.device, Options {
-        turn_smooth: true, deep: Some(DEEP), new_budget: Some(Duration::from_secs(60)), in_world_override: Some(true),
-        queue: true, opt2: true, skip_empty: true, batch: true, stutter_guard: true,
-        ..Options::new()
-    }).unwrap();
-    let textures = pairs(&card, PAIRS as u64);
-    assert!(2 * PAIRS > DEEP);
-    let (mut worker, mut order) = (Worker::default(), Vec::new());
-    let mut counts = Vec::new();
-    while !worker.idle(&card) {
-        card.begins();
-        let before = order.len();
-        drain_frame(&mut worker, &card, &mut order);
-        counts.push(order.len() - before);
-    }
-    println!("deep queue, uploads per frame {counts:?}");
-    let most = DEEP_TIMES as usize * UPLOADS_A_FRAME;
-    assert!(counts[0] > UPLOADS_A_FRAME, "a deep queue was held to the usual count: {counts:?}");
-    assert!(counts.iter().all(|&c| c <= most), "a deep queue went past {most} a frame: {counts:?}");
-    assert!(counts.iter().skip_while(|&&c| c > UPLOADS_A_FRAME).all(|&c| c <= UPLOADS_A_FRAME), "the usual count did not come back: {counts:?}");
-    assert_eq!(card.counts.deep.load(Relaxed), 1);
-    assert_eq!(card.counts.made.load(Relaxed), 2 * PAIRS as u64);
-    let mut seen = vec![0; PAIRS];
-    for (handle, upgrade) in order {
-        let n = &mut seen[handle as usize - 1];
-        assert_eq!(*n, usize::from(upgrade));
-        *n += 1;
-    }
-    assert_eq!(seen, vec![2; PAIRS]);
-    for i in [0, UPLOADS_A_FRAME, PAIRS - 1] {
-        check_image(&card, &textures[i]);
-    }
-    assert!(gpu.complaints().is_empty());
-}
-
-#[test]
-fn a_deep_queue_has_three_times_the_count_and_the_time_of_a_frame() {
-    let budget = Duration::from_millis(4);
-    let mut pace = Pace { smooth: true, deep: true, new_budget: Some(budget), ..Pace::default() };
-    pace.turn(1, Instant::now());
-    let most = DEEP_TIMES as usize * UPLOADS_A_FRAME;
-    pace.record_new(Duration::ZERO, most - 1);
-    assert!(!pace.new_full());
-    assert_eq!(pace.room(), 1);
-    pace.record_new(Duration::ZERO, 1);
-    assert!(pace.new_full());
-
-    let mut pace = Pace { smooth: true, deep: true, new_budget: Some(budget), ..Pace::default() };
-    pace.turn(1, Instant::now());
-    pace.record_new(budget * 2, 1);
-    assert!(!pace.new_full(), "a deep queue was held to the usual time");
-    pace.deep = false;
-    assert!(pace.new_full(), "a shallow queue kept the larger time");
-    pace.deep = true;
-    pace.record_new(budget, 1);
-    assert!(pace.new_full());
-}
-
-#[test]
 fn small_mips_with_no_new_rows_still_cost_creations_and_cache_hits_do_not() {
     let mut pace = Pace { smooth: true, new_budget: Some(Duration::from_millis(4)), ..Pace::default() };
     let now = Instant::now();
@@ -223,7 +160,7 @@ fn first_views_ahead_of_tiny_mips_and_list_top_ups_share_the_remaining_count() {
 fn a_hit_with_empty_list_skipping_off_never_creates_its_own_destination() {
     let Some(gpu) = upload_test_gpu() else { return };
     let card = Card::with(&gpu.device, Options {
-        turn_smooth: true, deep: None, new_budget: Some(Duration::from_millis(4)), in_world_override: Some(true),
+        turn_smooth: true, new_budget: Some(Duration::from_millis(4)), in_world_override: Some(true),
         skip_empty: false, queue: false, ..Options::new()
     }).unwrap();
     let textures = pairs(&card, 2);
