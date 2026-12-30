@@ -109,7 +109,8 @@ struct Options {
     /// Rollback `LARP_PC_FILES_OPT2`: less work under the locks that upload threads and frames share.
     opt2: bool,
     stutter_guard: bool,
-    /// Share the in-world time and count limits across all uploads. 0/off restores RC2 pacing.
+    /// Share the in-world time and count limits across all uploads. Off unless `LARP_PC_TURN_SMOOTH` is 1/on: at
+    /// driving speed the shared limits let the queue grow into the thousands and frames wait for textures.
     turn_smooth: bool,
     stream: bool,
     skip_empty: bool,
@@ -166,6 +167,12 @@ fn unscaled(asked: u64, usual: u64, scaled: u64) -> u64 {
     asked.min(usual).max(scaled)
 }
 
+/// Parses `LARP_PC_TURN_SMOOTH`: only `1`/`on`/`true`/`yes` turns smoothing on; unset, empty or anything else keeps
+/// RC2 pacing.
+fn parse_turn_smooth(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
 /// Parses `LARP_PC_FILE_NEW_MS`: unset/empty uses [`NEW_A_FRAME_MS`], `0`/`off`/`false`/`no` disables pacing.
 fn parse_new_budget(value: Option<&str>) -> Option<Duration> {
     let Some(raw) = value else { return Some(Duration::from_millis(NEW_A_FRAME_MS)) };
@@ -192,7 +199,7 @@ impl Options {
         Self {
             opt2: super::files::files_opt2(),
             stutter_guard: on("LARP_PC_STUTTER_GUARD"),
-            turn_smooth: on("LARP_PC_TURN_SMOOTH"),
+            turn_smooth: parse_turn_smooth(std::env::var("LARP_PC_TURN_SMOOTH").ok().as_deref()),
             stream: super::files::stream_opt(),
             skip_empty: on("LARP_PC_FILES_CARD_SKIP_EMPTY"),
             batch: on("LARP_PC_FILES_CARD_BATCH"),
@@ -3506,6 +3513,16 @@ mod tests {
         assert_eq!(pace.picks([(1, true, 1 << 20), (2, true, 85 << 20)].into_iter()), [true, false]);
         pace.turn(2, now);
         assert_eq!(pace.picks([(2, true, 85 << 20), (3, true, 1 << 20)].into_iter()), [true, false]);
+    }
+
+    #[test]
+    fn turn_smoothing_is_off_unless_asked_for() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no"), Some("bogus")] {
+            assert!(!parse_turn_smooth(off), "{off:?}");
+        }
+        for on in ["1", " 1 ", "on", "ON", "true", "yes"] {
+            assert!(parse_turn_smooth(Some(on)), "{on}");
+        }
     }
 
     #[test]
