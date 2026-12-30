@@ -87,12 +87,15 @@ const FINER_A_FRAME: u64 = 48 << 20;
 /// Prevents looking-back / camera-flip hitches (e.g. 600–800 new textures = 45 ms in a single frame) while leaving initial
 /// loading screens unlimited. Set `LARP_PC_FILE_NEW_MS=0` or `off` to restore unlimited behavior.
 const NEW_A_FRAME_MS: u64 = 4;
-/// Jobs waiting for the worker above which turn smoothing gives way to RC2 pacing, until the queue is down to half of it.
-/// Turn smoothing counts every upload, finer levels too, against [`UPLOADS_A_FRAME`]. That holds back a camera flip, but at
-/// driving speed the queue grows by the thousand and textures arrive seconds late, so frames wait for them. RC2 pacing still
-/// keeps brand-new textures to [`NEW_A_FRAME_MS`] and finer levels to [`FINER_A_FRAME`]. `LARP_PC_TURN_SMOOTH_DEEP=0` or `off`
-/// keeps turn smoothing however deep the queue is.
+/// Jobs waiting for the worker above which a frame may take [`DEEP_TIMES`] as many uploads and as much time, until the queue
+/// is down to half of it. Turn smoothing counts every upload, finer levels too, against [`UPLOADS_A_FRAME`] and the new
+/// texture budget. That holds back a camera flip, but at driving speed the queue grows by the thousand and textures arrive
+/// seconds late, so frames wait for them. Lifting the limits altogether (RC2 pacing) let those waits go, but the bursts of
+/// creation it allowed held the frames up elsewhere. `LARP_PC_TURN_SMOOTH_DEEP=0` or `off` keeps the limits however deep
+/// the queue is.
 const DEEP: usize = 4 * UPLOADS_A_FRAME;
+/// How many times the count and the time a frame may spend on uploads while the queue is deep ([`DEEP`]).
+const DEEP_TIMES: u32 = 3;
 /// The least and the most MiB either of the two byte budgets can be set to.
 const BUDGET_MIB: (u64, u64) = (4, 256);
 /// When none begins for so long, as while the game loads, the next frame is taken to have begun.
@@ -889,7 +892,7 @@ pub(super) struct Counts {
     batched: AtomicU64,
     /// Lists that went before finer levels which had been asked for earlier.
     ahead: AtomicU64,
-    /// Times turn smoothing gave way to a deep queue ([`DEEP`]).
+    /// Times a deep queue ([`DEEP`]) got the larger limits.
     deep: AtomicU64,
     uploaded: AtomicU64,
     parts: AtomicU64,
@@ -1675,7 +1678,7 @@ impl Card {
             self.counts.deep.fetch_add(1, Relaxed);
         }
         pace.deep = deep;
-        pace.smooth = self.options.turn_smooth && pace.new_budget.is_some() && !deep;
+        pace.smooth = self.options.turn_smooth && pace.new_budget.is_some();
         if (self.options.skip_empty || pace.smooth) && !pace.hurried.is_empty() {
             // A waiter for a cache hit also waits for its producer, possibly on another handle.
             let mut wanted = HashSet::default();
@@ -1999,7 +2002,7 @@ impl Card {
             "{} textures there with {} MiB in {heaps} heaps and {small} small ones ({} MiB, {} free{experiment}); {} made in {:.0} ms ({} failed); {} lists copied {} MiB in {} parts and {} \
              from older textures; {room} buffers for rows, {} waits for room; {} read back; {} moved with {} MiB, {} heaps emptied so, {} not; {} MiB of heaps beside the card, {} MiB moved out by Windows; \
              VRAM {:?}, {} burst checks, {} empty lists avoided, {} extra jobs batched, {} allocation queries reused, {} lists ahead of finer levels, \
-             {} heaps made again after compaction, {} deep queues paced as in RC2",
+             {} heaps made again after compaction, {} deep queues given {DEEP_TIMES}x the limits",
             n(&c.alive),
             n(&c.alive_bytes) >> 20,
             all >> 20,
@@ -2207,7 +2210,7 @@ struct Pace {
     /// With turn smoothing, count all uploads and time creation through copy recording.
     /// With it off, only count new textures and the time in their allocation as in RC2.
     smooth: bool,
-    /// The queue is deep ([`deep_queue`]): turn smoothing has given way to RC2 pacing.
+    /// The queue is deep ([`deep_queue`]): a frame may take [`DEEP_TIMES`] as many uploads and as much time.
     deep: bool,
     /// Alternation of first views and mip changes survives a frame boundary.
     mip_due: bool,
@@ -2233,15 +2236,24 @@ impl Pace {
         self.full_after(Duration::ZERO, 0)
     }
 
+    /// How many times the usual limits a frame has: [`DEEP_TIMES`] while the queue is deep and turn smoothing is on.
+    fn times(&self) -> u32 {
+        if self.smooth && self.deep { DEEP_TIMES } else { 1 }
+    }
+
     fn full_after(&self, elapsed: Duration, count: usize) -> bool {
         let made = self.new_made + count;
-        (self.smooth && made >= UPLOADS_A_FRAME)
-            || self.new_budget.is_some_and(|limit| made > 0 && self.new_spent + elapsed >= limit)
+        (self.smooth && made >= UPLOADS_A_FRAME * self.times() as usize)
+            || self.new_budget.is_some_and(|limit| made > 0 && self.new_spent + elapsed >= limit * self.times())
     }
 
     /// Number of ordinary uploads still admissible on one list in a paced frame.
     fn room(&self) -> usize {
-        if self.smooth { UPLOADS_A_FRAME.saturating_sub(self.new_made).min(UPLOADS_PER_LIST) } else { UPLOADS_PER_LIST }
+        if self.smooth {
+            (UPLOADS_A_FRAME * self.times() as usize).saturating_sub(self.new_made).min(UPLOADS_PER_LIST)
+        } else {
+            UPLOADS_PER_LIST
+        }
     }
 
     fn record_new(&mut self, elapsed: Duration, count: usize) {

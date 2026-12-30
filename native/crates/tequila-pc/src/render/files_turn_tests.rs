@@ -100,7 +100,7 @@ fn mixed_burst_shares_the_count_across_lists_and_wakes_and_rolls_back() {
 }
 
 #[test]
-fn a_deep_queue_is_paced_as_in_rc2_and_keeps_every_handle_in_order() {
+fn a_deep_queue_gets_larger_limits_and_keeps_every_handle_in_order() {
     let Some(gpu) = upload_test_gpu() else { return };
     const PAIRS: usize = 384;
     // The long budget isolates the queue's depth from the speed of the host.
@@ -120,7 +120,10 @@ fn a_deep_queue_is_paced_as_in_rc2_and_keeps_every_handle_in_order() {
         counts.push(order.len() - before);
     }
     println!("deep queue, uploads per frame {counts:?}");
-    assert!(counts[0] > UPLOADS_A_FRAME, "a deep queue was held to the turn count: {counts:?}");
+    let most = DEEP_TIMES as usize * UPLOADS_A_FRAME;
+    assert!(counts[0] > UPLOADS_A_FRAME, "a deep queue was held to the usual count: {counts:?}");
+    assert!(counts.iter().all(|&c| c <= most), "a deep queue went past {most} a frame: {counts:?}");
+    assert!(counts.iter().skip_while(|&&c| c > UPLOADS_A_FRAME).all(|&c| c <= UPLOADS_A_FRAME), "the usual count did not come back: {counts:?}");
     assert_eq!(card.counts.deep.load(Relaxed), 1);
     assert_eq!(card.counts.made.load(Relaxed), 2 * PAIRS as u64);
     let mut seen = vec![0; PAIRS];
@@ -134,6 +137,29 @@ fn a_deep_queue_is_paced_as_in_rc2_and_keeps_every_handle_in_order() {
         check_image(&card, &textures[i]);
     }
     assert!(gpu.complaints().is_empty());
+}
+
+#[test]
+fn a_deep_queue_has_three_times_the_count_and_the_time_of_a_frame() {
+    let budget = Duration::from_millis(4);
+    let mut pace = Pace { smooth: true, deep: true, new_budget: Some(budget), ..Pace::default() };
+    pace.turn(1, Instant::now());
+    let most = DEEP_TIMES as usize * UPLOADS_A_FRAME;
+    pace.record_new(Duration::ZERO, most - 1);
+    assert!(!pace.new_full());
+    assert_eq!(pace.room(), 1);
+    pace.record_new(Duration::ZERO, 1);
+    assert!(pace.new_full());
+
+    let mut pace = Pace { smooth: true, deep: true, new_budget: Some(budget), ..Pace::default() };
+    pace.turn(1, Instant::now());
+    pace.record_new(budget * 2, 1);
+    assert!(!pace.new_full(), "a deep queue was held to the usual time");
+    pace.deep = false;
+    assert!(pace.new_full(), "a shallow queue kept the larger time");
+    pace.deep = true;
+    pace.record_new(budget, 1);
+    assert!(pace.new_full());
 }
 
 #[test]
