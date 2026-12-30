@@ -93,6 +93,10 @@ pub(super) trait World {
     }
     /// Keeps a ped where it stands (or lets it go): with the world loaded elsewhere it would fall.
     fn stand_still(&self, _ped: Ped, _on: bool) {}
+    /// Where the map's waypoint is, if one is set (its height may be nought).
+    fn waypoint(&self) -> Option<[f32; 3]> {
+        None
+    }
 }
 
 /// How far from a place a road node may be.
@@ -255,6 +259,14 @@ impl World for Natives<'_> {
     fn stand_still(&self, ped: Ped, on: bool) {
         self.call(Native::FreezeEntityPosition, &mut cells(&[ped[0], ped[1], u64::from(on)]), 3, 0);
     }
+    fn waypoint(&self) -> Option<[f32; 3]> {
+        if self.call(Native::IsWaypointActive, &mut cells(&[]), 0, 1).0[0] & 0xFF == 0 {
+            return None;
+        }
+        let r = self.call(Native::GetWaypointCoords, &mut cells(&[]), 0, 2);
+        let w = [f32::from_bits(r.0[0] as u32), f32::from_bits((r.0[0] >> 32) as u32), f32::from_bits(r.0[1] as u32)];
+        (w[0].is_finite() && w[1].is_finite() && (w[0], w[1]) != (0.0, 0.0)).then_some([w[0], w[1], if w[2].is_finite() { w[2] } else { 0.0 }])
+    }
     fn show_from(&self, pose: &Pose) -> Result<(), String> {
         camera::show(self, pose)
     }
@@ -283,6 +295,8 @@ pub(super) struct Fake {
     pub(super) no_camera: std::cell::Cell<bool>,
     /// Wanted levels and invincibility, as asked (each `go` asks the second too).
     pub(super) player_asks: std::cell::RefCell<Vec<String>>,
+    /// The map's waypoint.
+    pub(super) waypoint: std::cell::Cell<Option<[f32; 3]>>,
 }
 
 #[cfg(test)]
@@ -361,6 +375,9 @@ impl World for Fake {
     }
     fn clear_area(&self, _at: [f32; 3], _radius: f32) {
         self.did.borrow_mut().push("clear".into());
+    }
+    fn waypoint(&self) -> Option<[f32; 3]> {
+        self.waypoint.get()
     }
 }
 
