@@ -81,12 +81,17 @@ pub(super) enum Native {
     SetCamRot,
     SetCamFov,
     SetCamActive,
+    SetFocusPosAndVel,
+    ClearFocus,
+    FindClosestVehicleNode,
+    GetVehicleNodePosition,
+    FreezeEntityPosition,
 }
 
 /// Each native: its slot, its name, the id its handler registers (`mov rcx,
 /// id`), and the handler's offset in the image. The last four of the engine's
 /// own teleport were read in their handlers, which have the usual shape.
-const NATIVES: [(Native, &str, u64, usize); 34] = [
+const NATIVES: [(Native, &str, u64, usize); 39] = [
     (Native::PlayerPedId, "PLAYER_PED_ID", 0x6471_F11F_F69D_8A77, 0x450_4480),
     (Native::GetEntityCoords, "GET_ENTITY_COORDS", 0x6C66_0BB2_5792_A0F9, 0x3c0_9d00),
     (Native::RequestCollisionAtCoord, "REQUEST_COLLISION_AT_COORD", 0x9D5F_CC36_F5C8_DF0E, 0x446_9e80),
@@ -136,6 +141,11 @@ const NATIVES: [(Native, &str, u64, usize); 34] = [
     (Native::SetCamRot, "SET_CAM_ROT", 0xF528_78E6_9C20_597E, 0x3CD_67E0),
     (Native::SetCamFov, "SET_CAM_FOV", 0x7726_2BD6_D899_91A6, 0x3CD_6640),
     (Native::SetCamActive, "SET_CAM_ACTIVE", 0x9EC7_FF37_78D6_A435, 0x3CD_64A0),
+    (Native::SetFocusPosAndVel, "SET_FOCUS_POS_AND_VEL", 0x99BA_BF1D_DA09_1077, 0x446_A220),
+    (Native::ClearFocus, "CLEAR_FOCUS", 0x1B6C_1041_7933_5083, 0x445_C750),
+    (Native::FindClosestVehicleNode, "FIND_CLOSEST_VEHICLE_NODE", 0x0796_7255_7DDC_DDD8, 0x445_D730),
+    (Native::GetVehicleNodePosition, "GET_VEHICLE_NODE_POSITION", 0xDB21_1E04_7172_8D00, 0x445_F5C0),
+    (Native::FreezeEntityPosition, "FREEZE_ENTITY_POSITION", 0x294E_68AB_8261_0485, 0x3C0_8A00),
 ];
 
 /// The offsets `i` in `code` where `48 B9 <8-byte id>` (`mov rcx, id`) starts,
