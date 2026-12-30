@@ -87,6 +87,12 @@ const FINER_A_FRAME: u64 = 48 << 20;
 /// Prevents looking-back / camera-flip hitches (e.g. 600–800 new textures = 45 ms in a single frame) while leaving initial
 /// loading screens unlimited. Set `LARP_PC_FILE_NEW_MS=0` or `off` to restore unlimited behavior.
 const NEW_A_FRAME_MS: u64 = 4;
+/// Jobs waiting for the worker above which turn smoothing gives way to RC2 pacing, until the queue is down to half of it.
+/// Turn smoothing counts every upload, finer levels too, against [`UPLOADS_A_FRAME`]. That holds back a camera flip, but at
+/// driving speed the queue grows by the thousand and textures arrive seconds late, so frames wait for them. RC2 pacing still
+/// keeps brand-new textures to [`NEW_A_FRAME_MS`] and finer levels to [`FINER_A_FRAME`]. `LARP_PC_TURN_SMOOTH_DEEP=0` or `off`
+/// keeps turn smoothing however deep the queue is.
+const DEEP: usize = 4 * UPLOADS_A_FRAME;
 /// The least and the most MiB either of the two byte budgets can be set to.
 const BUDGET_MIB: (u64, u64) = (4, 256);
 /// When none begins for so long, as while the game loads, the next frame is taken to have begun.
@@ -111,6 +117,8 @@ struct Options {
     stutter_guard: bool,
     /// Share the in-world time and count limits across all uploads. 0/off restores RC2 pacing.
     turn_smooth: bool,
+    /// Jobs above which turn smoothing gives way ([`DEEP`], `LARP_PC_TURN_SMOOTH_DEEP`). None: never.
+    deep: Option<usize>,
     stream: bool,
     skip_empty: bool,
     batch: bool,
@@ -186,6 +194,27 @@ fn parse_new_budget(value: Option<&str>) -> Option<Duration> {
     }
 }
 
+/// Parses `LARP_PC_TURN_SMOOTH_DEEP`: unset, empty or invalid uses [`DEEP`], `0`/`off`/`false`/`no` never gives way,
+/// and a number of jobs counts as at least [`UPLOADS_A_FRAME`].
+fn parse_deep(value: Option<&str>) -> Option<usize> {
+    let Some(raw) = value.map(str::trim).filter(|v| !v.is_empty()) else { return Some(DEEP) };
+    if matches!(raw.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no") {
+        return None;
+    }
+    match raw.parse::<usize>() {
+        Ok(jobs) => Some(jobs.max(UPLOADS_A_FRAME)),
+        Err(_) => {
+            tracing::warn!("PC renderer: LARP_PC_TURN_SMOOTH_DEEP={raw:?} is invalid; using {DEEP}");
+            Some(DEEP)
+        }
+    }
+}
+
+/// Whether the queue is deep: above `limit` jobs, and once it was, until it is down to half of that.
+fn deep_queue(limit: Option<usize>, was: bool, queued: usize) -> bool {
+    limit.is_some_and(|limit| queued > if was { limit / 2 } else { limit })
+}
+
 impl Options {
     fn new() -> Self {
         let on = |name| !std::env::var(name).is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
@@ -193,6 +222,7 @@ impl Options {
             opt2: super::files::files_opt2(),
             stutter_guard: on("LARP_PC_STUTTER_GUARD"),
             turn_smooth: on("LARP_PC_TURN_SMOOTH"),
+            deep: parse_deep(std::env::var("LARP_PC_TURN_SMOOTH_DEEP").ok().as_deref()),
             stream: super::files::stream_opt(),
             skip_empty: on("LARP_PC_FILES_CARD_SKIP_EMPTY"),
             batch: on("LARP_PC_FILES_CARD_BATCH"),
@@ -217,8 +247,10 @@ impl Options {
     /// The streaming knobs as they count, for the log.
     fn streaming(&self) -> String {
         format!(
-            "LARP_PC_STUTTER_GUARD={}, LARP_PC_FILE_NEW_MS={}, LARP_PC_FILE_FINER_MIB={}, LARP_PC_FILE_AT_ONCE_MIB={}",
+            "LARP_PC_STUTTER_GUARD={}, LARP_PC_TURN_SMOOTH={}, LARP_PC_TURN_SMOOTH_DEEP={}, LARP_PC_FILE_NEW_MS={}, LARP_PC_FILE_FINER_MIB={}, LARP_PC_FILE_AT_ONCE_MIB={}",
             u8::from(self.stutter_guard),
+            u8::from(self.turn_smooth),
+            self.deep.unwrap_or(0),
             self.new_budget.map_or(0.0, |budget| budget.as_secs_f64() * 1000.0),
             self.budgets.finer >> 20,
             self.budgets.at_once >> 20,
@@ -857,6 +889,8 @@ pub(super) struct Counts {
     batched: AtomicU64,
     /// Lists that went before finer levels which had been asked for earlier.
     ahead: AtomicU64,
+    /// Times turn smoothing gave way to a deep queue ([`DEEP`]).
+    deep: AtomicU64,
     uploaded: AtomicU64,
     parts: AtomicU64,
     parts_kept: AtomicU64,
@@ -1636,7 +1670,12 @@ impl Card {
         pace.new_budget = self.new_budget();
         pace.budgets = self.options.budgets;
         pace.hurried.clone_from(&lock(&self.hurried));
-        pace.smooth = self.options.turn_smooth && pace.new_budget.is_some();
+        let deep = deep_queue(self.options.deep, pace.deep, jobs.len());
+        if deep && !pace.deep {
+            self.counts.deep.fetch_add(1, Relaxed);
+        }
+        pace.deep = deep;
+        pace.smooth = self.options.turn_smooth && pace.new_budget.is_some() && !deep;
         if (self.options.skip_empty || pace.smooth) && !pace.hurried.is_empty() {
             // A waiter for a cache hit also waits for its producer, possibly on another handle.
             let mut wanted = HashSet::default();
@@ -1960,7 +1999,7 @@ impl Card {
             "{} textures there with {} MiB in {heaps} heaps and {small} small ones ({} MiB, {} free{experiment}); {} made in {:.0} ms ({} failed); {} lists copied {} MiB in {} parts and {} \
              from older textures; {room} buffers for rows, {} waits for room; {} read back; {} moved with {} MiB, {} heaps emptied so, {} not; {} MiB of heaps beside the card, {} MiB moved out by Windows; \
              VRAM {:?}, {} burst checks, {} empty lists avoided, {} extra jobs batched, {} allocation queries reused, {} lists ahead of finer levels, \
-             {} heaps made again after compaction",
+             {} heaps made again after compaction, {} deep queues paced as in RC2",
             n(&c.alive),
             n(&c.alive_bytes) >> 20,
             all >> 20,
@@ -1987,6 +2026,7 @@ impl Card {
             n(&self.sizes.hits),
             n(&c.ahead),
             n(&c.rebounds),
+            n(&c.deep),
         )
     }
 }
@@ -2167,6 +2207,8 @@ struct Pace {
     /// With turn smoothing, count all uploads and time creation through copy recording.
     /// With it off, only count new textures and the time in their allocation as in RC2.
     smooth: bool,
+    /// The queue is deep ([`deep_queue`]): turn smoothing has given way to RC2 pacing.
+    deep: bool,
     /// Alternation of first views and mip changes survives a frame boundary.
     mip_due: bool,
     new_spent: Duration,
@@ -3518,6 +3560,28 @@ mod tests {
         assert_eq!(parse_new_budget(Some("2")), Some(Duration::from_millis(2)));
         assert_eq!(parse_new_budget(Some("2.5")), Some(Duration::from_micros(2500)));
         assert_eq!(parse_new_budget(Some("bogus")), Some(Duration::from_millis(NEW_A_FRAME_MS)));
+    }
+
+    #[test]
+    fn parse_deep_handles_default_disable_and_a_floor() {
+        for usual in [None, Some(""), Some("  "), Some("bogus"), Some("-5")] {
+            assert_eq!(parse_deep(usual), Some(DEEP), "{usual:?}");
+        }
+        for off in ["0", " 0 ", "off", "OFF", "false", "no"] {
+            assert_eq!(parse_deep(Some(off)), None, "{off}");
+        }
+        assert_eq!(parse_deep(Some("2000")), Some(2000));
+        assert_eq!(parse_deep(Some("10")), Some(UPLOADS_A_FRAME));
+    }
+
+    #[test]
+    fn a_deep_queue_stays_deep_until_it_is_down_to_half() {
+        let limit = Some(DEEP);
+        assert!(!deep_queue(limit, false, DEEP));
+        assert!(deep_queue(limit, false, DEEP + 1));
+        assert!(deep_queue(limit, true, DEEP / 2 + 1));
+        assert!(!deep_queue(limit, true, DEEP / 2));
+        assert!(!deep_queue(None, true, 100_000));
     }
 
     #[test]
