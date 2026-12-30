@@ -1,7 +1,7 @@
 //! A camera that goes along streets at a set speed, so that streaming is measured on the same way in every run, as if
 //! driving, but without a driver.
 //!
-//! `survey SECONDS KMH HEADING NAME`: from the road nearest the player, the camera keeps to the road ahead (the road
+//! `survey SECONDS KMH HEADING NAME`: from the road nearest the map's waypoint (or the player, if none is set), the camera keeps to the road ahead (the road
 //! node nearest a point [`LOOK_M`] in front of it, if that is ahead; else it turns right until there is one) for so
 //! long, and writes where it went, a point every [`EVERY_M`], to `NAME.route` in the shots folder, one `x y z` a line.
 //!
@@ -187,7 +187,12 @@ pub(super) struct Survey {
 impl Survey {
     pub(super) fn new(world: &dyn World, shots: &Path, name: &str, seconds_ms: u128, kmh: f32, heading: f32, now_ms: u128) -> Survey {
         let player = world.coords(world.player());
-        let at = world.road_node(player).unwrap_or(player);
+        let waypoint = world.waypoint();
+        let from = waypoint.unwrap_or(player);
+        let at = world.road_node(from).unwrap_or(from);
+        if let Some(w) = waypoint {
+            tracing::info!("scene: survey {name}: from the map's waypoint at x={:.1} y={:.1}", w[0], w[1]);
+        }
         let path = shots.join(format!("{name}.route"));
         tracing::info!("scene: survey {name} begins at x={:.1} y={:.1} z={:.1}, heading {heading}, {kmh} km/h, into {}", at[0], at[1], at[2], path.display());
         Survey { path, at, going: way(heading), kmh, until_ms: now_ms + seconds_ms, last_ms: now_ms, since_point: 0.0, off_road: 0, points: vec![at] }
@@ -233,6 +238,16 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn a_survey_begins_at_the_waypoint_if_there_is_one() {
+        let world = super::super::world::Fake::default();
+        world.at.set([10.0, 20.0, 3.0]);
+        let shots = std::env::temp_dir();
+        assert_eq!(Survey::new(&world, &shots, "a", 1000, 60.0, 0.0, 0).at, [10.0, 20.0, 3.0]);
+        world.waypoint.set(Some([500.0, -40.0, 0.0]));
+        assert_eq!(Survey::new(&world, &shots, "a", 1000, 60.0, 0.0, 0).at, [500.0, -40.0, 0.0]);
     }
 
     #[test]

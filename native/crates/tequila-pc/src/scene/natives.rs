@@ -86,12 +86,14 @@ pub(super) enum Native {
     FindClosestVehicleNode,
     GetVehicleNodePosition,
     FreezeEntityPosition,
+    IsWaypointActive,
+    GetWaypointCoords,
 }
 
 /// Each native: its slot, its name, the id its handler registers (`mov rcx,
 /// id`), and the handler's offset in the image. The last four of the engine's
 /// own teleport were read in their handlers, which have the usual shape.
-const NATIVES: [(Native, &str, u64, usize); 39] = [
+const NATIVES: [(Native, &str, u64, usize); 41] = [
     (Native::PlayerPedId, "PLAYER_PED_ID", 0x6471_F11F_F69D_8A77, 0x450_4480),
     (Native::GetEntityCoords, "GET_ENTITY_COORDS", 0x6C66_0BB2_5792_A0F9, 0x3c0_9d00),
     (Native::RequestCollisionAtCoord, "REQUEST_COLLISION_AT_COORD", 0x9D5F_CC36_F5C8_DF0E, 0x446_9e80),
@@ -146,6 +148,9 @@ const NATIVES: [(Native, &str, u64, usize); 39] = [
     (Native::FindClosestVehicleNode, "FIND_CLOSEST_VEHICLE_NODE", 0x0796_7255_7DDC_DDD8, 0x445_D730),
     (Native::GetVehicleNodePosition, "GET_VEHICLE_NODE_POSITION", 0xDB21_1E04_7172_8D00, 0x445_F5C0),
     (Native::FreezeEntityPosition, "FREEZE_ENTITY_POSITION", 0x294E_68AB_8261_0485, 0x3C0_8A00),
+    // (As the trainer has them.)
+    (Native::IsWaypointActive, "IS_WAYPOINT_ACTIVE", 0x3954_A11B_DFD4_E440, 0x44C_0DE0),
+    (Native::GetWaypointCoords, "GET_WAYPOINT_COORDS", 0x3C08_78C4_D64C_F2F8, 0x44B_E440),
 ];
 
 /// The offsets `i` in `code` where `48 B9 <8-byte id>` (`mov rcx, id`) starts,
