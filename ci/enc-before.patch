@@ -120,7 +120,7 @@ index 8d0bf309..4fa3edbf 100644
  fn auto_leaves_a_resolution_chosen_in_the_game_alone() {
      let temp = tempfile::tempdir().unwrap();
 diff --git a/launcher/src-tauri/src/settings.rs b/launcher/src-tauri/src/settings.rs
-index 00bbf632..7677a17a 100644
+index 00bbf632..952034bb 100644
 --- a/launcher/src-tauri/src/settings.rs
 +++ b/launcher/src-tauri/src/settings.rs
 @@ -898,6 +898,36 @@ fn parse(text: &str) -> Values {
@@ -170,7 +170,7 @@ index 00bbf632..7677a17a 100644
      atomic_write(&backup_path(data_dir), &before)?;
      atomic_write(&current, after.as_bytes())?;
      Ok(parse(&after))
-@@ -1961,6 +1992,63 @@ mod tests {
+@@ -1961,6 +1992,66 @@ mod tests {
          assert!(!has_settings_backup(dir).unwrap());
      }
  
@@ -185,11 +185,10 @@ index 00bbf632..7677a17a 100644
 +        let dir = tempfile::tempdir().unwrap();
 +        let file = path(dir.path());
 +        fs::create_dir_all(file.parent().unwrap()).unwrap();
-+        let own = "; größer, más nítido\r\n[picture]\r\nresolution = 2560x1440\r\nhdr = on ; für den Fernseher\r\nnewer_key = é\r\n";
++        let own = "; größer, más nítido\r\n[picture]\r\nhdr = on ; für den Fernseher\r\nnewer_key = é\r\n";
 +        for bytes in other_encodings(own) {
 +            fs::write(&file, &bytes).unwrap();
 +            assert_eq!(load(dir.path()).unwrap(), parse(own));
-+            assert_eq!(chosen_resolution(dir.path()).unwrap().as_deref(), Some("2560x1440"));
 +            // One choice changes its line alone.
 +            save(dir.path(), &Values::from([("hdr".into(), "off".into())])).unwrap();
 +            assert_eq!(fs::read_to_string(&file).unwrap(), own.replace("hdr = on", "hdr = off"));
@@ -206,6 +205,10 @@ index 00bbf632..7677a17a 100644
 +            // For the classic version.
 +            keep_as_utf8(&file).unwrap();
 +            assert_eq!(fs::read_to_string(&file).unwrap(), own);
++        }
++        for bytes in other_encodings("resolution = 2560x1440 ; für mich\r\n") {
++            fs::write(&file, &bytes).unwrap();
++            assert_eq!(chosen_resolution(dir.path()).unwrap().as_deref(), Some("2560x1440"));
 +        }
 +    }
 +

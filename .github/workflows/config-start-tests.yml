@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        patch: [cfg-before, cfg-after, enc-before, enc-after, native-before, native-after]
+        patch: [enc-before, enc-after, res-before, res-after, all-after]
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
