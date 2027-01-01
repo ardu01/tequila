@@ -1,0 +1,176 @@
+diff --git a/native/crates/tequila-pc/src/achievements.rs b/native/crates/tequila-pc/src/achievements.rs
+index 660ac26f..edea92d8 100644
+--- a/native/crates/tequila-pc/src/achievements.rs
++++ b/native/crates/tequila-pc/src/achievements.rs
+@@ -14,6 +14,7 @@ use std::sync::mpsc::{Sender, channel};
+ use std::sync::{Mutex, OnceLock, PoisonError};
+ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+ 
++use larp_core::i18n;
+ use larp_loader::callhook::{Regs, hook_entry};
+ 
+ use crate::panels::{self, trophy::{Notice, show}};
+@@ -40,21 +41,6 @@ const WORTH: [u32; 54] = [
+ /// Of these the game does not say how they are come by.
+ const SECRET: std::ops::RangeInclusive<usize> = 46..=49;
+ 
+-/// Darner's own texts, by language.
+-static TEXTS: [(&str, &str); 11] = [
+-    ("en", include_str!("../../../locales/en.json")),
+-    ("cs", include_str!("../../../locales/cs.json")),
+-    ("de", include_str!("../../../locales/de.json")),
+-    ("es", include_str!("../../../locales/es.json")),
+-    ("fr", include_str!("../../../locales/fr.json")),
+-    ("it", include_str!("../../../locales/it.json")),
+-    ("pl", include_str!("../../../locales/pl.json")),
+-    ("pt", include_str!("../../../locales/pt-BR.json")),
+-    ("ru", include_str!("../../../locales/ru.json")),
+-    ("vi", include_str!("../../../locales/vi.json")),
+-    ("tr", include_str!("../../../locales/tr.json")),
+-];
+-
+ /// Other programs that say it when one is got. (Tequila's list.)
+ const NOTIFIERS: [&std::ffi::CStr; 6] =
+     [c"achievements.dll", c"achievements-with-graphics.dll", c"local_achievements.dll", c"vicetrack.dll", c"rage9_ach_notifier.dll", c"meritline.dll"];
+@@ -102,48 +88,9 @@ fn beside(name: &str) -> Option<PathBuf> {
+     Some(crate::settings::home()?.join("Achievements").join(name))
+ }
+ 
+-/// The value of `key` in one of the files of texts, which have one text a line.
+-fn text_in(all: &str, key: &str) -> Option<String> {
+-    let name = format!("\"{key}\":");
+-    let value = all.lines().find_map(|line| line.trim_start().strip_prefix(&name))?;
+-    let value = value.trim().trim_end_matches(',').strip_prefix('"')?.strip_suffix('"')?;
+-    let (mut text, mut letters) = (String::new(), value.chars());
+-    while let Some(c) = letters.next() {
+-        text.push(match c {
+-            '\\' => match letters.next()? {
+-                'n' => '\n',
+-                't' => '\t',
+-                'u' => char::from_u32(u32::from_str_radix(&letters.by_ref().take(4).collect::<String>(), 16).ok()?)?,
+-                other => other,
+-            },
+-            c => c,
+-        });
+-    }
+-    Some(text)
+-}
+-
+-/// The texts in the player's language: the one named, else that of Windows.
+-fn texts() -> &'static str {
+-    static TEXT: OnceLock<&str> = OnceLock::new();
+-    TEXT.get_or_init(|| {
+-        let named = std::env::var("LARP_LANGUAGE").ok().filter(|tag| !matches!(tag.trim(), "" | "auto" | "system"));
+-        let tag = named.unwrap_or_else(|| {
+-            let mut name = [0; 85];
+-            // SAFETY: room for a name as long as they get.
+-            let n = unsafe { windows_sys::Win32::Globalization::GetUserDefaultLocaleName(name.as_mut_ptr(), name.len() as i32) };
+-            String::from_utf16_lossy(&name[..(n.max(1) - 1) as usize])
+-        });
+-        language(&tag)
+-    })
+-}
+-
+-fn language(tag: &str) -> &'static str {
+-    let first = tag.trim().split(['-', '_']).next().unwrap_or_default();
+-    TEXTS.iter().find(|(name, _)| name.eq_ignore_ascii_case(first)).unwrap_or(&TEXTS[0]).1
+-}
+-
++/// One of our texts, in the language the F10 menu has now.
+ pub(crate) fn text(key: &str) -> String {
+-    text_in(texts(), key).or_else(|| text_in(TEXTS[0].1, key)).unwrap_or_else(|| key.to_owned())
++    i18n::text(key).to_owned()
+ }
+ 
+ /// Says on the picture how hard keys press the triggers when one of the player's keys has changed that.
+@@ -372,20 +319,32 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn every_one_has_its_texts_in_every_language() {
++    fn every_one_has_its_texts_in_the_language_of_the_menu() {
+         assert_eq!(WORTH.iter().sum::<u32>(), 1000);
+-        for (tag, all) in TEXTS {
+-            for key in (1..=WORTH.len()).flat_map(|n| [format!("achievements.{n:02}.name"), format!("achievements.{n:02}.desc")]) {
+-                assert!(text_in(all, &key).is_some_and(|t| !t.is_empty()), "{tag}: {key}");
+-            }
+-            for key in ["achievements.unlocked", "achievements.unlocked.line", "achievements.title", "achievements.hub.unlocked_one", "achievements.secret"] {
+-                assert!(text_in(all, key).is_some(), "{tag}: {key}");
++        // (The language is one for the whole program, and other tests read it: this one has a program of its own.)
++        const ALONE: &str = "TEQUILA_TEST_LANGUAGES";
++        if std::env::var_os(ALONE).is_none() {
++            let name = "achievements::tests::every_one_has_its_texts_in_the_language_of_the_menu";
++            let run = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name]).env(ALONE, "1").output().unwrap();
++            let said = String::from_utf8_lossy(&run.stdout);
++            return assert!(run.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&run.stderr));
++        }
++        let each = (1..=WORTH.len()).flat_map(|n| [format!("achievements.{n:02}.name"), format!("achievements.{n:02}.desc")]);
++        let others = ["unlocked", "unlocked.line", "title", "hub.unlocked_one", "secret"].map(|key| format!("achievements.{key}"));
++        let keys: Vec<String> = each.chain(others).collect();
++        for (tag, _) in i18n::languages() {
++            i18n::set_language(Some(tag));
++            for key in &keys {
++                let text = text(key);
++                assert!(!text.is_empty() && text != *key, "{tag}: {key}");
+             }
+         }
+-        assert!(std::ptr::eq(language("pt-BR"), TEXTS[7].1) && std::ptr::eq(language("xx"), TEXTS[0].1));
+         // The rows of the pause menu are read from here too.
+-        assert_eq!(text_in(language("tr-TR"), "exit_game.row").as_deref(), Some("Oyundan çık"));
+-        assert_eq!(text_in(r#"  "a": "x \"y\" \u00e9\\","#, "a").as_deref(), Some(r#"x "y" é\"#));
++        for (tag, row) in [("tr-TR", "Oyundan çık"), ("zh-CN", "退出游戏"), ("zh-TW", "結束遊戲"), ("zh-HK", "結束遊戲"), ("pt-BR", "Sair do jogo"), ("en", "Exit Game")] {
++            i18n::set_language(Some(tag));
++            assert_eq!(text("exit_game.row"), row, "{tag}");
++            assert_eq!(pause::exit_row(), row, "{tag}");
++        }
+     }
+ 
+     #[test]
+diff --git a/native/crates/tequila-pc/src/achievements/pause.rs b/native/crates/tequila-pc/src/achievements/pause.rs
+index 0a163b0b..d5cb606d 100644
+--- a/native/crates/tequila-pc/src/achievements/pause.rs
++++ b/native/crates/tequila-pc/src/achievements/pause.rs
+@@ -20,7 +20,7 @@ use std::collections::HashSet;
+ 
+ use std::ffi::{CString, c_char, c_void};
+ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+-use std::sync::{Mutex, OnceLock, PoisonError};
++use std::sync::{Mutex, PoisonError};
+ use std::time::{Duration, Instant};
+ 
+ use tequila_input::Look;
+@@ -456,17 +456,30 @@ unsafe extern "system" fn exit(p: *mut c_void, a: usize, b: usize, c: usize) ->
+     result
+ }
+ 
+-/// Our two texts in the player's language, with a nought at the end; kept for good.
++/// Our texts in the language the F10 menu has now, with a nought at the end; each language's are kept for good.
+ fn label_text(label: u32) -> *const c_char {
+-    static TEXTS: OnceLock<[CString; 3]> = OnceLock::new();
++    static TEXTS: Mutex<Vec<(&str, [CString; 3])>> = Mutex::new(Vec::new());
+     let of = |key: &str| CString::new(super::text(key).replace('\0', "")).unwrap_or_default();
+-    let texts = TEXTS.get_or_init(|| ["achievements.pause_entry", "achievements.pause_menu_entry", "exit_game.row"].map(of));
+     let which = match label {
+         ACH_LABEL => 0,
+         MENU_LABEL => 1,
+         _ => 2,
+     };
+-    texts[which].as_ptr()
++    let language = larp_core::i18n::language();
++    let mut texts = TEXTS.lock().unwrap_or_else(PoisonError::into_inner);
++    let at = texts.iter().position(|(tag, _)| *tag == language).unwrap_or_else(|| {
++        texts.push((language, ["achievements.pause_entry", "achievements.pause_menu_entry", "exit_game.row"].map(of)));
++        texts.len() - 1
++    });
++    // (The list may move, the letters do not.)
++    texts[at].1[which].as_ptr()
++}
++
++/// What the row of Exit Game says.
++#[cfg(test)]
++pub(super) fn exit_row() -> String {
++    // SAFETY: kept for good, with a nought at the end.
++    unsafe { std::ffi::CStr::from_ptr(label_text(EXIT_LABEL)) }.to_str().unwrap().to_owned()
+ }
+ 
+ unsafe extern "system" fn text_lookup(ctx: *mut c_void, key: u32, flag: u32) -> *const c_char {

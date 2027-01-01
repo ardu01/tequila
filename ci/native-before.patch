@@ -1,0 +1,74 @@
+diff --git a/native/crates/tequila-pc/src/achievements.rs b/native/crates/tequila-pc/src/achievements.rs
+index 660ac26f..be57f65f 100644
+--- a/native/crates/tequila-pc/src/achievements.rs
++++ b/native/crates/tequila-pc/src/achievements.rs
+@@ -360,6 +360,8 @@ pub(crate) unsafe fn install(base: usize, storage: &Path) {
+ 
+ #[cfg(test)]
+ mod tests {
++    use larp_core::i18n;
++
+     use super::*;
+ 
+     #[test]
+@@ -372,20 +374,32 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn every_one_has_its_texts_in_every_language() {
++    fn every_one_has_its_texts_in_the_language_of_the_menu() {
+         assert_eq!(WORTH.iter().sum::<u32>(), 1000);
+-        for (tag, all) in TEXTS {
+-            for key in (1..=WORTH.len()).flat_map(|n| [format!("achievements.{n:02}.name"), format!("achievements.{n:02}.desc")]) {
+-                assert!(text_in(all, &key).is_some_and(|t| !t.is_empty()), "{tag}: {key}");
+-            }
+-            for key in ["achievements.unlocked", "achievements.unlocked.line", "achievements.title", "achievements.hub.unlocked_one", "achievements.secret"] {
+-                assert!(text_in(all, key).is_some(), "{tag}: {key}");
++        // (The language is one for the whole program, and other tests read it: this one has a program of its own.)
++        const ALONE: &str = "TEQUILA_TEST_LANGUAGES";
++        if std::env::var_os(ALONE).is_none() {
++            let name = "achievements::tests::every_one_has_its_texts_in_the_language_of_the_menu";
++            let run = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name]).env(ALONE, "1").output().unwrap();
++            let said = String::from_utf8_lossy(&run.stdout);
++            return assert!(run.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&run.stderr));
++        }
++        let each = (1..=WORTH.len()).flat_map(|n| [format!("achievements.{n:02}.name"), format!("achievements.{n:02}.desc")]);
++        let others = ["unlocked", "unlocked.line", "title", "hub.unlocked_one", "secret"].map(|key| format!("achievements.{key}"));
++        let keys: Vec<String> = each.chain(others).collect();
++        for (tag, _) in i18n::languages() {
++            i18n::set_language(Some(tag));
++            for key in &keys {
++                let text = text(key);
++                assert!(!text.is_empty() && text != *key, "{tag}: {key}");
+             }
+         }
+-        assert!(std::ptr::eq(language("pt-BR"), TEXTS[7].1) && std::ptr::eq(language("xx"), TEXTS[0].1));
+         // The rows of the pause menu are read from here too.
+-        assert_eq!(text_in(language("tr-TR"), "exit_game.row").as_deref(), Some("Oyundan çık"));
+-        assert_eq!(text_in(r#"  "a": "x \"y\" \u00e9\\","#, "a").as_deref(), Some(r#"x "y" é\"#));
++        for (tag, row) in [("tr-TR", "Oyundan çık"), ("zh-CN", "退出游戏"), ("zh-TW", "結束遊戲"), ("zh-HK", "結束遊戲"), ("pt-BR", "Sair do jogo"), ("en", "Exit Game")] {
++            i18n::set_language(Some(tag));
++            assert_eq!(text("exit_game.row"), row, "{tag}");
++            assert_eq!(pause::exit_row(), row, "{tag}");
++        }
+     }
+ 
+     #[test]
+diff --git a/native/crates/tequila-pc/src/achievements/pause.rs b/native/crates/tequila-pc/src/achievements/pause.rs
+index 0a163b0b..4cefba00 100644
+--- a/native/crates/tequila-pc/src/achievements/pause.rs
++++ b/native/crates/tequila-pc/src/achievements/pause.rs
+@@ -469,6 +469,13 @@ fn label_text(label: u32) -> *const c_char {
+     texts[which].as_ptr()
+ }
+ 
++/// What the row of Exit Game says.
++#[cfg(test)]
++pub(super) fn exit_row() -> String {
++    // SAFETY: kept for good, with a nought at the end.
++    unsafe { std::ffi::CStr::from_ptr(label_text(EXIT_LABEL)) }.to_str().unwrap().to_owned()
++}
++
+ unsafe extern "system" fn text_lookup(ctx: *mut c_void, key: u32, flag: u32) -> *const c_char {
+     if matches!(key, ACH_LABEL | MENU_LABEL | EXIT_LABEL) {
+         return label_text(key);

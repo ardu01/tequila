@@ -1,0 +1,61 @@
+diff --git a/launcher/src-tauri/src/config.rs b/launcher/src-tauri/src/config.rs
+index 528e0485..e7fc29be 100644
+--- a/launcher/src-tauri/src/config.rs
++++ b/launcher/src-tauri/src/config.rs
+@@ -891,16 +891,12 @@ impl Config {
+             ensure!(theme_color_supported(key, value), "Invalid theme color {key}");
+         }
+         ensure!(language_supported(&self.language), "Unknown language");
+-        let client_id = self.discord.client_id.trim();
+         ensure!(
+-            client_id.is_empty()
+-                || ((10..=24).contains(&client_id.len())
+-                    && client_id.bytes().all(|b| b.is_ascii_digit())),
++            discord_client_id_supported(&self.discord.client_id),
+             "Discord Application ID must be digits only (10–24 characters) or blank"
+         );
+-        let config_url = self.discord.config_url.trim();
+         ensure!(
+-            config_url.is_empty() || config_url.starts_with("https://"),
++            discord_config_url_supported(&self.discord.config_url),
+             "Discord RPC config URL must use https:// or be blank"
+         );
+         Ok(())
+@@ -909,6 +905,16 @@ impl Config {
+ 
+ // The values `Config::validate` takes, and `Config::repair_values` keeps.
+ 
++fn discord_client_id_supported(id: &str) -> bool {
++    let id = id.trim();
++    id.is_empty() || ((10..=24).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()))
++}
++
++fn discord_config_url_supported(url: &str) -> bool {
++    let url = url.trim();
++    url.is_empty() || url.starts_with("https://")
++}
++
+ fn engine_supported(engine: &str) -> bool {
+     matches!(engine, ENGINE_NATIVE | ENGINE_CLASSIC)
+ }
+@@ -1795,7 +1801,7 @@ mod tests {
+             &path,
+             concat!(
+                 "\u{feff}",
+-                r##"{"launch":{"console":"series-z","consoleReviewed":true,"resolution":"9999x9999","prepareMode":"weird","dlssPreset":"Q","dlssInt8":"m-int4","mipBias":"blurry","cpuProfile":"warp","fgCamera":"sideways","frameCap":"59.94","trophySize":"huge","trophyPlace":"middle","trophyVolume":"loudest","texturePolicy":"tiny","rainBarriers":"on","streamBudget":0,"cardBudget":18446744073709551615,"keptMipsMb":512,"dstorageCacheGb":18446744073709551615,"skipIntro":false},"theme":{"preset":"neon","colors":{"accent":"#xyzxyz","bg":"#123abc","obsolete":"#abcdef"}},"language":"de_DE; x"}"##
++                r##"{"launch":{"console":"series-z","consoleReviewed":true,"resolution":"9999x9999","prepareMode":"weird","dlssPreset":"Q","dlssInt8":"m-int4","mipBias":"blurry","cpuProfile":"warp","fgCamera":"sideways","frameCap":"59.94","trophySize":"huge","trophyPlace":"middle","trophyVolume":"loudest","texturePolicy":"tiny","rainBarriers":"on","streamBudget":0,"cardBudget":18446744073709551615,"keptMipsMb":512,"dstorageCacheGb":18446744073709551615,"skipIntro":false},"theme":{"preset":"neon","colors":{"accent":"#xyzxyz","bg":"#123abc","obsolete":"#abcdef"}},"language":"de_DE; x","discord":{"clientId":"not-an-id","configUrl":"http://plain.example/rpc.json"}}"##
+             ),
+         )
+         .unwrap();
+@@ -1818,9 +1824,10 @@ mod tests {
+         assert_eq!(loaded.theme.preset, "sunset");
+         assert_eq!(loaded.theme.colors.iter().collect::<Vec<_>>(), [(&"bg".to_owned(), &"#123abc".to_owned())]);
+         assert_eq!(loaded.language, "");
++        assert_eq!((loaded.discord.client_id.as_str(), loaded.discord.config_url.as_str()), ("", ""));
+         // The repair is in the file, and no copy was needed: the file did read.
+         let text = std::fs::read_to_string(&path).unwrap();
+-        for stale in ["series-z", "9999x9999", "weird", "m-int4", "blurry", "warp", "sideways", "huge", "middle", "loudest", "tiny", "18446744073709551615", "xyzxyz", "obsolete"] {
++        for stale in ["series-z", "9999x9999", "weird", "m-int4", "blurry", "warp", "sideways", "huge", "middle", "loudest", "tiny", "18446744073709551615", "xyzxyz", "obsolete", "not-an-id", "plain.example"] {
+             assert!(!text.contains(stale), "{stale} left in {text}");
+         }
+         assert_eq!(Config::load(dir.path()).unwrap(), loaded);
