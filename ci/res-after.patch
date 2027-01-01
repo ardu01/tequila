@@ -49,7 +49,7 @@ index 8d0bf309..1a2974ae 100644
  fn a_stream_budget_brought_along_must_fit_a_small_card() {
      let fit = |budget: Option<u64>, vram_mib: u64, keep: bool| {
 diff --git a/launcher/src-tauri/src/settings.rs b/launcher/src-tauri/src/settings.rs
-index 00bbf632..579e9a3e 100644
+index 00bbf632..0a23573c 100644
 --- a/launcher/src-tauri/src/settings.rs
 +++ b/launcher/src-tauri/src/settings.rs
 @@ -1259,7 +1259,9 @@ pub fn save_with_backup(data_dir: &Path, changes: &Values) -> Result<Values> {
@@ -63,6 +63,19 @@ index 00bbf632..579e9a3e 100644
  }
  
  fn backup_and_write(data_dir: &Path, new: impl FnOnce(&str) -> Result<String>) -> Result<Values> {
+@@ -1475,10 +1477,10 @@ fn rewrite(text: &str, changes: &Values) -> Result<String> {
+             out.push(line.to_owned());
+             continue;
+         };
+-        let Some(def) = defs.get(key) else {
++        if !defs.contains_key(key) {
+             out.push(line.to_owned());
+             continue;
+-        };
++        }
+ 
+         if let Some(new) = changes.get(key) {
+             if new != DEFAULT && last.get(key) == Some(&i) {
 @@ -1499,10 +1501,7 @@ fn rewrite(text: &str, changes: &Values) -> Result<String> {
              } else if let Some(comment) = comment_only(line) {
                  out.push(comment);
