@@ -32,4 +32,5 @@ jobs:
       - name: Card tests
         if: ${{ startsWith(matrix.patch, 'card') }}
         shell: bash
-        run: cargo test --locked --no-fail-fast -p larp -- native::
+        run: |
+          cargo test --locked --no-fail-fast -p larp -- native::
